@@ -1,0 +1,18 @@
+# Render Blueprint: one free web service in Frankfurt.
+# Render builds with its native Go runtime (always the latest stable Go;
+# go.mod requires at least go1.27.5).
+services:
+  - type: web
+    name: snooker-server
+    runtime: go
+    plan: free
+    region: frankfurt
+    buildCommand: go build -trimpath -o snooker-server .
+    startCommand: ./snooker-server -public
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      # Render generates a random key once. Copy it from the service's
+      # Environment page into the iOS app.
+      - key: SNOOKER_KEY
+        generateValue: true

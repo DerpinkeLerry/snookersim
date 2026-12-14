@@ -1,0 +1,77 @@
+2026-12-14T13:28:36Z
+
+$ go version
+go version go1.27.5 darwin/amd64
+exit=0
+
+$ go env GOSUMDB GOPROXY GOFLAGS GONOSUMDB
+sum.golang.org
+https://proxy.golang.org,direct
+
+
+exit=0
+
+$ go mod tidy
+exit=0
+
+$ go mod verify
+all modules verified
+exit=0
+
+$ go list -m all
+snookerlan
+github.com/gorilla/websocket v1.5.3
+exit=0
+
+$ go list -deps -f {{if not .Standard}}{{.ImportPath}}{{end}} .
+github.com/gorilla/websocket
+snookerlan
+exit=0
+
+$ go vet ./...
+exit=0
+
+$ go test -count=1 ./...
+ok  	snookerlan	5.539s
+exit=0
+
+$ go test -race -count=1 ./...
+ok  	snookerlan	7.007s
+exit=0
+
+$ govulncheck -version
+Go: go1.27.5
+Scanner: govulncheck@v1.11.0
+DB: https://vuln.go.dev
+DB updated: 2026-12-11 21:51:05 +0000 UTC
+
+exit=0
+
+$ govulncheck ./...
+No vulnerabilities found.
+exit=0
+
+$ go build -o snooker-server .
+exit=0
+
+$ govulncheck -mode=binary ./snooker-server
+No vulnerabilities found.
+exit=0
+
+$ go version -m ./snooker-server
+./snooker-server: go1.27.5
+	path	snookerlan
+	mod	snookerlan	(devel)	
+	dep	github.com/gorilla/websocket	v1.5.3	h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
+	build	-buildmode=exe
+	build	-compiler=gc
+	build	CGO_ENABLED=1
+	build	CGO_CFLAGS=
+	build	CGO_CPPFLAGS=
+	build	CGO_CXXFLAGS=
+	build	CGO_LDFLAGS=
+	build	GOARCH=amd64
+	build	GOOS=darwin
+	build	GOAMD64=v1
+exit=0
+
