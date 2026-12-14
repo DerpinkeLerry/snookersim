@@ -7,9 +7,6 @@ services:
     runtime: go
     plan: free
     region: frankfurt
-    # The server lives in this folder of the GitHub repository. Build and
-    # start run inside it, and only changes in it trigger a deploy.
-    rootDir: snooker-lan-server
     buildCommand: go build -trimpath -o snooker-server .
     startCommand: ./snooker-server -public
     healthCheckPath: /health
