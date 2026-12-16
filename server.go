@@ -19,23 +19,24 @@ import (
 // Options holds limits and timeouts. Zero values take the defaults below;
 // tests shorten them.
 type Options struct {
-	HelloTimeout    time.Duration // first valid hello
-	ValidateTimeout time.Duration // host answers validate
-	SettleTimeout   time.Duration // host sends state after accepted
-	AckTimeout      time.Duration // guest acknowledges state
-	PingInterval    time.Duration // WebSocket ping cadence
-	PongWait        time.Duration // close if nothing arrives for this long
-	WriteTimeout    time.Duration // per write
-	MaxConns        int           // simultaneous TCP connections
-	OutQueue        int           // queued outgoing messages per socket
-	MaxMessage      int64         // bytes per complete inbound message
-	RatePerSec      float64       // sustained inbound messages per socket
-	Burst           float64       // inbound burst per socket
-	MaxErrors       int           // consecutive rejected messages before disconnect
-	AimRatePerSec   float64       // sustained live-aim frames per socket before disconnect
-	AimBurst        float64       // live-aim burst per socket before disconnect
-	Draw            func() int    // opening player draw, 0 or 1
-	AccessKey       string        // if set, /ws requires "Authorization: Bearer <key>"
+	HelloTimeout    time.Duration         // first valid hello
+	ValidateTimeout time.Duration         // host answers validate
+	SettleTimeout   time.Duration         // host sends state after accepted
+	AckTimeout      time.Duration         // guest acknowledges state
+	PingInterval    time.Duration         // WebSocket ping cadence
+	PongWait        time.Duration         // close if nothing arrives for this long
+	WriteTimeout    time.Duration         // per write
+	MaxConns        int                   // simultaneous TCP connections
+	OutQueue        int                   // queued outgoing messages per socket
+	MaxMessage      int64                 // bytes per complete inbound message
+	RatePerSec      float64               // sustained inbound messages per socket
+	Burst           float64               // inbound burst per socket
+	MaxErrors       int                   // consecutive rejected messages before disconnect
+	AimRatePerSec   float64               // sustained live-aim frames per socket before disconnect
+	AimBurst        float64               // live-aim burst per socket before disconnect
+	Draw            func() int            // opening player draw, 0 or 1
+	PoolRack        func() ([]int, error) // opening 8-ball rack
+	AccessKey       string                // if set, /ws requires "Authorization: Bearer <key>"
 	Logger          *slog.Logger
 }
 
@@ -78,6 +79,9 @@ func (o *Options) setDefaults() {
 	}
 	if o.Draw == nil {
 		o.Draw = randomSeat
+	}
+	if o.PoolRack == nil {
+		o.PoolRack = poolRack
 	}
 	if o.Logger == nil {
 		o.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -161,6 +165,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	c := newClient(conn, s.opts.OutQueue, r.RemoteAddr)
 	c.supportsAim = liveaim.Supported(r) // set before the hub sees c; never changes
+	c.supportsPool = poolSupported(r)    // likewise
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -336,7 +341,8 @@ type client struct {
 	code   int
 	reason string
 
-	supportsAim bool // request carried X-Snooker-Live-Aim: 1
+	supportsAim  bool // request carried X-Snooker-Live-Aim: 1
+	supportsPool bool // request carried X-Snooker-Pool: 1
 
 	// hub-owned
 	hello    bool

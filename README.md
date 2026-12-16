@@ -94,6 +94,27 @@ iOS: add the header to the upgrade request, next to `Authorization` in internet 
 request.setValue("1", forHTTPHeaderField: "X-Snooker-Live-Aim")
 ```
 
+## 8-ball pool
+
+Implemented from `../Pool-Multiplayer-Server.md`. The protocol stays at version 1 and uses the same endpoint, transport, limits and match flow. The server owns only two things: the room mode and the shared opening rack. The phones run the rules, as in snooker. Only the standard library was used (`pool.go`).
+
+- **Negotiation.** A phone opts in with the upgrade header `X-Snooker-Pool: 1`. Its `welcome` then carries `"poolSupported":true`. Without the header, the field is absent. This is independent of live aim. The player name never grants anything.
+- **Create.** `{"type":"create"}` or `{"type":"create","mode":"snooker"}` creates a snooker table. `{"type":"create","mode":"pool"}` creates a pool table. `null`, `""`, other types and unknown values get `bad_message`. Pool without the header gets `forbidden`. The `waiting` reply is unchanged. The mode cannot change after creation.
+- **Lobby.** Pool tables carry `"mode":"pool"`, and snooker tables have no mode. Phones without pool support never see pool tables, in initial, pushed or requested lists.
+- **Join.** Unchanged message. A phone without pool support that joins a pool table by ID gets `forbidden` and a fresh `rooms`. The table stays open. Race losers get `room_full` and `rooms` as before. The server never switches to snooker.
+- **Start.** The server draws the starter (`crypto/rand`, independent of the rack) and one rack before it commits the join. If drawing the rack fails, the joiner gets `busy` and the table stays open. Both phones get the same payload, apart from `seat`:
+  `{"type":"start","roomId":"r2","mode":"pool","seat":0,"players":["Alex","Jo"],"starter":1,"revision":0,"rack":[3,11,6,14,8,1,7,10,5,12,2,15,4,9,13],"liveAim":true}`
+  `rack` is a JSON list of numbers (`[]int`). It holds 1–15 once each, from the apex to the back row, with the eight at index 4 and one solid and one stripe at indices 10 and 14. Snooker starts are unchanged and have no `mode` and no `rack`.
+- **Play.** Pool accepts only `shot` and `place`. `nominate`, `choose`, `rerack` and `acceptRack` get `bad_message`, and the revision and turn stay the same. A `place` must satisfy |x| ≤ 1.241425 and |y| ≤ 0.606425 metres. There is no D. The host checks the exact spot and any overlaps. Seat 0 always validates, even when seat 1 breaks. Validate, accepted, state, ack, ready, ended, concession, disconnect and timeouts work exactly as in snooker. The 16-ball pool snapshot is forwarded byte for byte.
+- **Live aim** works in pool exactly as in snooker.
+- **Cue angle.** `cueAngleSupported` is never sent, because this server does not negotiate cue angle yet. There is no brief for it. The app therefore does not send `cueAngle`.
+
+iOS: add the header to the upgrade request:
+
+```swift
+request.setValue("1", forHTTPHeaderField: "X-Snooker-Pool")
+```
+
 ## Endpoints
 
 | Endpoint | Behaviour |
@@ -144,6 +165,7 @@ WebSocket compression is disabled. There is no turn timer while a player aims.
 | `server.go` | options, HTTP routes and limits, per-socket reader and writer, connection limit |
 | `hub.go` | the room hub: one goroutine owns all clients, rooms and match state |
 | `protocol.go` | strict message and action validation, name rules |
+| `pool.go` | 8-ball mode constants, pool header, rack draw, placement bounds |
 | `transport.go` | the only file that imports the WebSocket library |
 | `internal/liveaim` | supplied live-aim relay helper (unchanged copy) |
 
@@ -185,9 +207,10 @@ The graph has no indirect modules. The only non-standard package linked into the
 - **Abuse.** Flooding, repeated errors, a slow reader dropped while another room stays responsive with bounded heap growth, the connection limit, graceful shutdown.
 - **Addresses.** `-addr` validation, and a guard that the code contains no outbound networking.
 - **Live aim.** Negotiation with both, one or no updated phones (and a header value other than `1`), both seats, revision 0, zero spin and pull. No echo and no cross-room delivery. Samples followed by exactly one validation and acceptance, with late samples during the shot and after the turn change having no effect. Nineteen kinds of invalid or stale samples dropped silently, 15/s plus normal traffic under production limits, a burst cut to 24, a flood still disconnecting, a slow receiver with turn change and cleanup, and the camera queue keeping room for match events.
+- **8-ball pool.** Welcome negotiation with and without the header, with live aim, and with a pool-like name. Strict `mode` decoding (ten bad variants). Pool create refused without support. Per-recipient lobby filtering for initial, pushed and requested lists. Legacy direct joins refused while the table stays open. A join race with six guests (including legacy phones) run 5 times. Exact start payloads for both starters, and identical racks. The seat 1 break validated by seat 0. 20,000 rack draws checked for the invariants and rough uniformity. A rack failure keeps the table open. Snooker-only actions and off-table placements refused at an unchanged revision. Placement without a D, shots and placements that keep the turn, a 16-ball snapshot, wins by seat 0 and by seat 1, a second match, concession and disconnect. Snooker starts and actions unchanged.
 - **Internet mode.** Access key accepted only as an exact `Bearer` value (eight wrong variants get 401), public health check, Origin rule with a valid key, key strength and `$PORT` parsing.
 
-## Handoff checks (2026-12-14)
+## Handoff checks (2026-12-16, after 8-ball pool)
 
 Toolchain go1.27.5 darwin/amd64. WebSocket library github.com/gorilla/websocket v1.5.3. govulncheck v1.11.0, vulnerability database updated 2026-12-11. The full output is in `CHECKS.log`.
 
@@ -201,9 +224,9 @@ Toolchain go1.27.5 darwin/amd64. WebSocket library github.com/gorilla/websocket 
 | `go test ./...` | ok |
 | `go test -race ./...` | ok (also passed 5 repeated runs) |
 | `govulncheck ./...` | No vulnerabilities found |
-| `go build -o snooker-server .` | ok |
+| `go build -trimpath -o snooker-server .` | ok |
 | `govulncheck -mode=binary ./snooker-server` | No vulnerabilities found |
 
 A manual run of the binary on 192.168.10.109:8080 returned the health JSON, answered 403 to an Origin header and 101 to a native upgrade, refused connections on 127.0.0.1, and shut down cleanly on SIGINT.
 
-Not run: a test with two real iPhones, because the iOS client does not speak this protocol yet. A clean scan covers only the vulnerabilities known on the check date. It cannot prove that none exist.
+Not run: a test with two real iPhones, including the pool acceptance checks on the phones (break, groups, ball in hand, eight-ball endings). A clean scan covers only the vulnerabilities known on the check date. It cannot prove that none exist.

@@ -35,12 +35,14 @@ const (
 // and well formed.
 type inbound struct {
 	Type     string
+	Mode     string // create: "snooker" or "pool"
 	Version  int64
 	Name     string
 	RoomID   string
 	Revision int64
 	ActionID string
 	Action   json.RawMessage // canonical re-encoding of a validated action
+	Kind     string          // the validated action's kind
 	Reason   string
 	Next     int
 	Winner   *int
@@ -60,7 +62,7 @@ type protoError struct {
 var messageFields = map[string]map[string]bool{
 	"hello":  {"version": true, "name": true},
 	"list":   {},
-	"create": {},
+	"create": {"mode": false},
 	"join":   {"roomId": true},
 	"leave":  {"roomId": true},
 	"play":   {"roomId": true, "revision": true, "action": true},
@@ -135,17 +137,25 @@ func parseMessage(data []byte) (inbound, *protoError) {
 	case "hello":
 		in.Version = f.integer("version")
 		in.Name = f.str("name", 256)
+	case "create":
+		in.Mode = modeSnooker
+		if _, ok := obj["mode"]; ok {
+			in.Mode = f.str("mode", 16)
+			if f.err == "" && in.Mode != modeSnooker && in.Mode != modePool {
+				f.fail("Mode must be \"snooker\" or \"pool\".")
+			}
+		}
 	case "join", "leave":
 		in.RoomID = f.id("roomId")
 	case "play":
 		in.RoomID = f.id("roomId")
 		in.Revision = f.revision("revision")
 		if f.err == "" {
-			action, msg := parseAction(obj["action"])
+			action, kind, msg := parseAction(obj["action"])
 			if msg != "" {
 				f.fail(msg)
 			}
-			in.Action = action
+			in.Action, in.Kind = action, kind
 		}
 	case "accept", "ack":
 		in.RoomID = f.id("roomId")
@@ -234,34 +244,35 @@ var nominatable = map[string]bool{
 	"yellow": true, "green": true, "brown": true, "blue": true, "pink": true, "black": true,
 }
 
-// parseAction validates an action body and returns its canonical encoding.
-func parseAction(raw json.RawMessage) (json.RawMessage, string) {
+// parseAction validates an action body and returns its canonical encoding
+// and its kind.
+func parseAction(raw json.RawMessage) (json.RawMessage, string, string) {
 	if len(raw) == 0 || raw[0] != '{' {
-		return nil, "Field \"action\" must be an object."
+		return nil, "", "Field \"action\" must be an object."
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, "Field \"action\" must be an object."
+		return nil, "", "Field \"action\" must be an object."
 	}
 	f := fields{m: m, prefix: "action."}
 	kind := f.str("kind", 16)
 	if f.err != "" {
-		return nil, f.err
+		return nil, "", f.err
 	}
 	want, ok := actionFields[kind]
 	if !ok {
-		return nil, "Unknown action kind."
+		return nil, "", "Unknown action kind."
 	}
 	allowed := map[string]bool{"kind": true}
 	for _, k := range want {
 		allowed[k] = true
 		if _, present := m[k]; !present {
-			return nil, "Field \"action." + k + "\" is required."
+			return nil, "", "Field \"action." + k + "\" is required."
 		}
 	}
 	for k := range m {
 		if !allowed[k] {
-			return nil, "Unexpected field \"action." + k + "\"."
+			return nil, "", "Unexpected field \"action." + k + "\"."
 		}
 	}
 
@@ -297,13 +308,13 @@ func parseAction(raw json.RawMessage) (json.RawMessage, string) {
 		v = acceptRackAction{Kind: kind, Accepted: f.boolean("accepted")}
 	}
 	if f.err != "" {
-		return nil, f.err
+		return nil, "", f.err
 	}
 	out, err := json.Marshal(v)
 	if err != nil {
-		return nil, "Field \"action\" could not be encoded."
+		return nil, "", "Field \"action\" could not be encoded."
 	}
-	return out, ""
+	return out, kind, ""
 }
 
 // fields reads typed values from a decoded object and keeps the first error.
