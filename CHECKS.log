@@ -1,4 +1,4 @@
-2026-12-16T10:11:15Z
+2026-12-16T10:56:56Z
 
 $ go version
 go version go1.27.5 darwin/amd64
@@ -20,13 +20,13 @@ $ go vet ./...
 exit=0
 
 $ go test -count=1 ./...
-ok  	snookerlan	11.453s
+ok  	snookerlan	11.553s
 ok  	snookerlan/internal/liveaim	0.077s
 exit=0
 
 $ go test -race -count=1 ./...
-ok  	snookerlan	13.436s
-ok  	snookerlan/internal/liveaim	1.093s
+ok  	snookerlan	13.608s
+ok  	snookerlan/internal/liveaim	1.088s
 exit=0
 
 $ govulncheck ./...

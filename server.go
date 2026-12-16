@@ -342,7 +342,7 @@ type client struct {
 	reason string
 
 	supportsAim  bool // request carried X-Snooker-Live-Aim: 1
-	supportsPool bool // request carried X-Snooker-Pool: 1
+	supportsPool bool // request carried X-Snooker-Pool: 1 and X-Snooker-Pool-Rules: 2
 
 	// hub-owned
 	hello    bool

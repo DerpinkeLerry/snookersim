@@ -94,25 +94,29 @@ iOS: add the header to the upgrade request, next to `Authorization` in internet 
 request.setValue("1", forHTTPHeaderField: "X-Snooker-Live-Aim")
 ```
 
-## 8-ball pool
+## 8-ball pool (pool rules v2)
 
-Implemented from `../Pool-Multiplayer-Server.md`. The protocol stays at version 1 and uses the same endpoint, transport, limits and match flow. The server owns only two things: the room mode and the shared opening rack. The phones run the rules, as in snooker. Only the standard library was used (`pool.go`).
+Implemented from `../Pool-Multiplayer-Server 3.md` (rules v2; it replaces the first pool brief). The protocol stays at version 1 and uses the same endpoint, transport, limits and match flow. The server owns only the room mode, the table options and the shared opening rack. The phones run the rules, as in snooker. Only the standard library was used (`pool.go`).
 
-- **Negotiation.** A phone opts in with the upgrade header `X-Snooker-Pool: 1`. Its `welcome` then carries `"poolSupported":true`. Without the header, the field is absent. This is independent of live aim. The player name never grants anything.
-- **Create.** `{"type":"create"}` or `{"type":"create","mode":"snooker"}` creates a snooker table. `{"type":"create","mode":"pool"}` creates a pool table. `null`, `""`, other types and unknown values get `bad_message`. Pool without the header gets `forbidden`. The `waiting` reply is unchanged. The mode cannot change after creation.
-- **Lobby.** Pool tables carry `"mode":"pool"`, and snooker tables have no mode. Phones without pool support never see pool tables, in initial, pushed or requested lists.
-- **Join.** Unchanged message. A phone without pool support that joins a pool table by ID gets `forbidden` and a fresh `rooms`. The table stays open. Race losers get `room_full` and `rooms` as before. The server never switches to snooker.
+- **Negotiation.** Pool is enabled on a connection only when the upgrade request carries **both** `X-Snooker-Pool: 1` and `X-Snooker-Pool-Rules: 2`. The `welcome` then carries `"poolSupported":true,"poolRulesVersion":2`. Otherwise both fields are absent, and the phone counts as snooker-only. That includes apps with pool rules v1, which send only the first header. This is independent of live aim. The player name never grants anything.
+- **Create.** `{"type":"create"}` or `{"type":"create","mode":"snooker"}` creates a snooker table. A pool table requires its options:
+  `{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`
+  `feet` must be the integer 7, 8 or 9, and `cloth` must be `green`, `grey` or `blue`. These all get `bad_message`: a missing or invalid `mode`, missing `poolOptions`, missing or extra fields inside it, wrong types (`8.0`, `"8"`, `null`), other values, and `poolOptions` on snooker, `join` or `play`. Valid pool options without negotiated support get `forbidden`. The room keeps its own copy of the options, and mode and options never change. The `waiting` reply is unchanged.
+- **Lobby.** Pool tables carry `"mode":"pool","poolOptions":{…}`. Snooker tables have neither. Phones without support never see pool tables, in initial, pushed or requested lists.
+- **Join.** Unchanged message. A phone without support (including a rules v1 app) that joins a pool table by ID gets `forbidden` and a fresh `rooms`. The table stays open. Race losers get `room_full` and `rooms` as before. The server never switches to snooker.
 - **Start.** The server draws the starter (`crypto/rand`, independent of the rack) and one rack before it commits the join. If drawing the rack fails, the joiner gets `busy` and the table stays open. Both phones get the same payload, apart from `seat`:
-  `{"type":"start","roomId":"r2","mode":"pool","seat":0,"players":["Alex","Jo"],"starter":1,"revision":0,"rack":[3,11,6,14,8,1,7,10,5,12,2,15,4,9,13],"liveAim":true}`
-  `rack` is a JSON list of numbers (`[]int`). It holds 1–15 once each, from the apex to the back row, with the eight at index 4 and one solid and one stripe at indices 10 and 14. Snooker starts are unchanged and have no `mode` and no `rack`.
-- **Play.** Pool accepts only `shot` and `place`. `nominate`, `choose`, `rerack` and `acceptRack` get `bad_message`, and the revision and turn stay the same. A `place` must satisfy |x| ≤ 1.241425 and |y| ≤ 0.606425 metres. There is no D. The host checks the exact spot and any overlaps. Seat 0 always validates, even when seat 1 breaks. Validate, accepted, state, ack, ready, ended, concession, disconnect and timeouts work exactly as in snooker. The 16-ball pool snapshot is forwarded byte for byte.
-- **Live aim** works in pool exactly as in snooker.
+  `{"type":"start","roomId":"r2","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"},"seat":0,"players":["Alex","Jo"],"starter":1,"revision":0,"rack":[3,11,6,14,8,1,7,10,5,12,2,15,4,9,13],"liveAim":true}`
+  `rack` is a JSON list of numbers (`[]int`). It holds 1–15 once each, from the apex to the back row, with the eight at index 4 and one solid and one stripe at indices 10 and 14. Snooker starts are unchanged.
+- **Play.** Pool accepts only `shot` and `place`. `nominate`, `choose`, `rerack` and `acceptRack` get `bad_message`, and the revision and turn stay the same. There is no D. Placement is bounded by the table: with the playing length L = 78, 88 or 100 inches × 0.0254 m for 7, 8 or 9 ft, |x| ≤ L/2 − 0.028575 and |y| ≤ L/4 − 0.028575 (1e-9 slack for rounding). The host checks the exact spot and any overlaps. Seat 0 always validates, even when seat 1 breaks.
+- **Called pocket.** A pool `shot` may carry `"pocket"`, an integer from 0 to 5: the index in the app's shared pocket array. `null`, `-0`, `1.0`, `1e0`, strings and anything out of range get `bad_message`. So does `pocket` on `place` or on a snooker shot. The value, including 0, is forwarded unchanged in `validate` and `accepted`. The server does not decide when a call is required. The host rejects missing or unexpected calls (with `reject`) and sets the winner.
+- Validate, accepted, state, ack, ready, ended, concession, disconnect and timeouts work exactly as in snooker. The 16-ball pool snapshot, including the new pool fields, is forwarded byte for byte. Live aim works as in snooker.
 - **Cue angle.** `cueAngleSupported` is never sent, because this server does not negotiate cue angle yet. There is no brief for it. The app therefore does not send `cueAngle`.
 
-iOS: add the header to the upgrade request:
+iOS: add both headers to the upgrade request:
 
 ```swift
 request.setValue("1", forHTTPHeaderField: "X-Snooker-Pool")
+request.setValue("2", forHTTPHeaderField: "X-Snooker-Pool-Rules")
 ```
 
 ## Endpoints
@@ -165,7 +169,7 @@ WebSocket compression is disabled. There is no turn timer while a player aims.
 | `server.go` | options, HTTP routes and limits, per-socket reader and writer, connection limit |
 | `hub.go` | the room hub: one goroutine owns all clients, rooms and match state |
 | `protocol.go` | strict message and action validation, name rules |
-| `pool.go` | 8-ball mode constants, pool header, rack draw, placement bounds |
+| `pool.go` | 8-ball mode, rules v2 headers, table options, rack draw, placement bounds |
 | `transport.go` | the only file that imports the WebSocket library |
 | `internal/liveaim` | supplied live-aim relay helper (unchanged copy) |
 
@@ -207,10 +211,10 @@ The graph has no indirect modules. The only non-standard package linked into the
 - **Abuse.** Flooding, repeated errors, a slow reader dropped while another room stays responsive with bounded heap growth, the connection limit, graceful shutdown.
 - **Addresses.** `-addr` validation, and a guard that the code contains no outbound networking.
 - **Live aim.** Negotiation with both, one or no updated phones (and a header value other than `1`), both seats, revision 0, zero spin and pull. No echo and no cross-room delivery. Samples followed by exactly one validation and acceptance, with late samples during the shot and after the turn change having no effect. Nineteen kinds of invalid or stale samples dropped silently, 15/s plus normal traffic under production limits, a burst cut to 24, a flood still disconnecting, a slow receiver with turn change and cleanup, and the camera queue keeping room for match events.
-- **8-ball pool.** Welcome negotiation with and without the header, with live aim, and with a pool-like name. Strict `mode` decoding (ten bad variants). Pool create refused without support. Per-recipient lobby filtering for initial, pushed and requested lists. Legacy direct joins refused while the table stays open. A join race with six guests (including legacy phones) run 5 times. Exact start payloads for both starters, and identical racks. The seat 1 break validated by seat 0. 20,000 rack draws checked for the invariants and rough uniformity. A rack failure keeps the table open. Snooker-only actions and off-table placements refused at an unchanged revision. Placement without a D, shots and placements that keep the turn, a 16-ball snapshot, wins by seat 0 and by seat 1, a second match, concession and disconnect. Snooker starts and actions unchanged.
+- **8-ball pool (rules v2).** Welcome negotiation, which needs both headers: rules v1, rules 1 or 3, and either header alone are refused, with and without live aim and with a pool-like name. Strict `mode` and `poolOptions` decoding (37 bad variants, including options on snooker, join and play). Pool create refused without support. Per-recipient lobby filtering, with options, for initial, pushed and requested lists. Legacy and rules v1 direct joins refused while the table stays open. A join race with six guests (including legacy phones) run 5 times. Exact start payloads for both starters, and identical racks. The seat 1 break validated by seat 0. All 9 size and cloth combinations, with identical options in the listing and both starts, and placement accepted exactly at each table's limits and refused just past them. Called pockets 0–5 forwarded unchanged (pocket 0 kept), a shot without a call, a host rejecting a missing call and accepting a fresh one, twelve bad pocket variants, and pocket refused on snooker shots. 20,000 rack draws checked for the invariants and rough uniformity. A rack failure keeps the table open. Snooker-only actions refused at an unchanged revision. A 16-ball snapshot, wins by seat 0 and by seat 1, a second match, concession and disconnect. Snooker starts and actions unchanged.
 - **Internet mode.** Access key accepted only as an exact `Bearer` value (eight wrong variants get 401), public health check, Origin rule with a valid key, key strength and `$PORT` parsing.
 
-## Handoff checks (2026-12-16, after 8-ball pool)
+## Handoff checks (2026-12-16, after pool rules v2)
 
 Toolchain go1.27.5 darwin/amd64. WebSocket library github.com/gorilla/websocket v1.5.3. govulncheck v1.11.0, vulnerability database updated 2026-12-11. The full output is in `CHECKS.log`.
 
@@ -229,4 +233,4 @@ Toolchain go1.27.5 darwin/amd64. WebSocket library github.com/gorilla/websocket 
 
 A manual run of the binary on 192.168.10.109:8080 returned the health JSON, answered 403 to an Origin header and 101 to a native upgrade, refused connections on 127.0.0.1, and shut down cleanly on SIGINT.
 
-Not run: a test with two real iPhones, including the pool acceptance checks on the phones (break, groups, ball in hand, eight-ball endings). A clean scan covers only the vulnerabilities known on the check date. It cannot prove that none exist.
+Not run: a test with two real iPhones, including the pool acceptance checks on the phones (every size and cloth, break, groups, ball in hand, called pocket on the eight, both endings). A clean scan covers only the vulnerabilities known on the check date. It cannot prove that none exist.

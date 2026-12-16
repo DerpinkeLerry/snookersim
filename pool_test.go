@@ -15,8 +15,9 @@ import (
 // 8-ball pool (Pool-Multiplayer-Server.md).
 
 var (
-	poolHeader    = http.Header{"X-Snooker-Pool": {"1"}}
-	poolAimHeader = http.Header{"X-Snooker-Pool": {"1"}, "X-Snooker-Live-Aim": {"1"}}
+	poolHeader    = http.Header{"X-Snooker-Pool": {"1"}, "X-Snooker-Pool-Rules": {"2"}}
+	poolAimHeader = http.Header{"X-Snooker-Pool": {"1"}, "X-Snooker-Pool-Rules": {"2"}, "X-Snooker-Live-Aim": {"1"}}
+	poolV1Header  = http.Header{"X-Snooker-Pool": {"1"}} // an app with pool rules v1
 )
 
 // hello connects with the given upgrade headers and returns the welcome.
@@ -53,7 +54,7 @@ func poolMatch(t *testing.T, ts *testServer, hostHdr, guestHdr http.Header) (h, 
 	t.Helper()
 	h = lobbyWith(t, ts.wsURL, "Alex", hostHdr)
 	g = lobbyWith(t, ts.wsURL, "Jo", guestHdr)
-	h.send(`{"type":"create","mode":"pool"}`)
+	h.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 	w := h.expect("waiting")
 	if w.rawField("seat") != "0" || len(w.m) != 3 {
 		t.Fatalf("waiting changed: %s", w)
@@ -75,20 +76,26 @@ func TestPoolWelcomeNegotiation(t *testing.T) {
 		{"pool and live aim", poolAimHeader, true},
 		{"live aim only", aimHeader, false},
 		{"legacy", nil, false},
-		{"header not 1", http.Header{"X-Snooker-Pool": {"true"}}, false},
+		{"header not 1", http.Header{"X-Snooker-Pool": {"true"}, "X-Snooker-Pool-Rules": {"2"}}, false},
+		{"pool rules v1 app", poolV1Header, false},
+		{"rules 1", http.Header{"X-Snooker-Pool": {"1"}, "X-Snooker-Pool-Rules": {"1"}}, false},
+		{"rules 3", http.Header{"X-Snooker-Pool": {"1"}, "X-Snooker-Pool-Rules": {"3"}}, false},
+		{"rules without pool", http.Header{"X-Snooker-Pool-Rules": {"2"}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, w := hello(t, ts.wsURL, "Pool", tc.hdr)
 			_, present := w.m["poolSupported"]
-			if tc.want && w.rawField("poolSupported") != "true" || !tc.want && present {
+			_, rules := w.m["poolRulesVersion"]
+			if tc.want && (w.rawField("poolSupported") != "true" || w.rawField("poolRulesVersion") != "2") ||
+				!tc.want && (present || rules) {
 				t.Fatalf("welcome %s", w)
 			}
 		})
 	}
 	// The name never grants pool.
 	c, _ := hello(t, ts.wsURL, "pool", nil)
-	c.send(`{"type":"create","mode":"pool"}`)
+	c.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 	c.expectError(codeForbidden)
 }
 
@@ -105,7 +112,7 @@ func TestPoolCreateDecoder(t *testing.T) {
 		`{"type":"create","mode":"Pool"}`,
 		`{"type":"create","mode":"8ball"}`,
 		`{"type":"create","mode":"pool "}`,
-		`{"type":"create","mode":"pool","rack":[1]}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"},"rack":[1]}`,
 	} {
 		c.send("%s", bad)
 		c.expectError(codeBadMessage)
@@ -121,7 +128,7 @@ func TestPoolCreateDecoder(t *testing.T) {
 	legacy.send(`{"type":"create","mode":"snooker"}`)
 	legacy.expect("waiting")
 	legacy2 := lobby(t, ts.wsURL, "Old2")
-	legacy2.send(`{"type":"create","mode":"pool"}`)
+	legacy2.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 	legacy2.expectError(codeForbidden)
 	legacy2.send(`{"type":"create"}`)
 	legacy2.expectSkipping("waiting")
@@ -137,11 +144,14 @@ func TestPoolLobbyFiltering(t *testing.T) {
 	watcherOld := lobby(t, ts.wsURL, "Old")
 
 	alex := lobbyWith(t, ts.wsURL, "Alex", poolHeader)
-	alex.send(`{"type":"create","mode":"pool"}`)
+	alex.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 	poolRoom := alex.expect("waiting").str("roomId")
 
 	// Pushed lists.
 	l := rooms(t, watcherNew.expect("rooms"))
+	if fmt.Sprint(l[0]["poolOptions"]) != "map[cloth:grey feet:8]" || l[1]["poolOptions"] != nil {
+		t.Fatalf("pool options in list %v", l)
+	}
 	if len(l) != 2 || l[0]["roomId"] != poolRoom || l[0]["mode"] != "pool" ||
 		l[1]["roomId"] != snookerRoom || l[1]["mode"] != nil || l[1]["capacity"] != 2.0 || l[0]["players"] != 1.0 {
 		t.Fatalf("pool client list %v", l)
@@ -166,10 +176,10 @@ func TestPoolLobbyFiltering(t *testing.T) {
 func TestPoolLegacyDirectJoinRefused(t *testing.T) {
 	ts := startServer(t, nil)
 	alex := lobbyWith(t, ts.wsURL, "Alex", poolHeader)
-	alex.send(`{"type":"create","mode":"pool"}`)
+	alex.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 	room := alex.expect("waiting").str("roomId")
 
-	for _, hdr := range []http.Header{nil, aimHeader} {
+	for _, hdr := range []http.Header{nil, aimHeader, poolV1Header} {
 		old := lobbyWith(t, ts.wsURL, "Old", hdr)
 		old.send(`{"type":"join","roomId":%q}`, room)
 		e := old.expectError(codeForbidden)
@@ -197,7 +207,7 @@ func TestPoolStartPayloads(t *testing.T) {
 				o.PoolRack = func() ([]int, error) { return append([]int(nil), rack...), nil }
 			})
 			h, g, room, hs, gs := poolMatch(t, ts, poolAimHeader, poolAimHeader)
-			want := fmt.Sprintf(`{"type":"start","roomId":%q,"mode":"pool","seat":%%d,"players":["Alex","Jo"],"starter":%d,"revision":0,"rack":[3,11,6,14,8,1,7,10,5,12,2,15,4,9,13],"liveAim":true}`, room, starter)
+			want := fmt.Sprintf(`{"type":"start","roomId":%q,"mode":"pool","poolOptions":{"feet":8,"cloth":"grey"},"seat":%%d,"players":["Alex","Jo"],"starter":%d,"revision":0,"rack":[3,11,6,14,8,1,7,10,5,12,2,15,4,9,13],"liveAim":true}`, room, starter)
 			if hs.String() != fmt.Sprintf(want, 0) || gs.String() != fmt.Sprintf(want, 1) {
 				t.Fatalf("start\n host %s\nguest %s", hs, gs)
 			}
@@ -332,7 +342,7 @@ func TestPoolRackErrorKeepsTableOpen(t *testing.T) {
 		}
 	})
 	alex := lobbyWith(t, ts.wsURL, "Alex", poolHeader)
-	alex.send(`{"type":"create","mode":"pool"}`)
+	alex.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 	room := alex.expect("waiting").str("roomId")
 	jo := lobbyWith(t, ts.wsURL, "Jo", poolHeader)
 	jo.expectSilence(20 * time.Millisecond)
@@ -356,7 +366,7 @@ func TestPoolJoinRace(t *testing.T) {
 	for run := 0; run < 5; run++ {
 		ts := startServer(t, nil)
 		alex := lobbyWith(t, ts.wsURL, "Alex", poolHeader)
-		alex.send(`{"type":"create","mode":"pool"}`)
+		alex.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 		room := alex.expect("waiting").str("roomId")
 		guests := make([]*tclient, 6)
 		for i := range guests {
@@ -420,9 +430,10 @@ func TestPoolPlayRules(t *testing.T) {
 		`{"kind":"choose","play":true}`,
 		`{"kind":"rerack"}`,
 		`{"kind":"acceptRack","accepted":true}`,
-		`{"kind":"place","x":1.25,"y":0}`,
-		`{"kind":"place","x":0,"y":-0.61}`,
-		`{"kind":"place","x":-1.3,"y":0.7}`,
+		`{"kind":"place","x":1.0891,"y":0}`,
+		`{"kind":"place","x":0,"y":-0.5303}`,
+		`{"kind":"place","x":-1.241425,"y":0.606425}`, // fits a 9 ft table, not this 8 ft one
+		`{"kind":"shot","angle":0,"power":0.95,"spinX":0,"spinY":0,"pocket":6}`,
 	} {
 		h.send(`{"type":"play","roomId":%q,"revision":0,"action":%s}`, room, a)
 		e := h.expectError(codeBadMessage)
@@ -438,7 +449,7 @@ func TestPoolPlayRules(t *testing.T) {
 	// keeps the turn. Values are forwarded unchanged.
 	turn(t, h, g, h, room, 1, `{"kind":"shot","angle":-1.5,"power":0.3,"spinX":0.25,"spinY":-0.5}`, 1)
 	turn(t, h, g, g, room, 2, `{"kind":"place","x":0.23,"y":-0.18}`, 1)
-	turn(t, h, g, g, room, 3, `{"kind":"place","x":-1.241425,"y":0.606425}`, 1)
+	turn(t, h, g, g, room, 3, `{"kind":"place","x":-1.089025,"y":0.530225}`, 1)
 	turn(t, h, g, g, room, 4, `{"kind":"shot","angle":3.0,"power":1,"spinX":0,"spinY":0}`, 0)
 
 	// A 16-ball pool snapshot with seat 0 as the winner ends the match even
@@ -472,7 +483,7 @@ func TestPoolPlayRules(t *testing.T) {
 	ts.waitStats(t, 2, 0)
 
 	// Another match in the same sessions, won by seat 1 this time.
-	h.send(`{"type":"create","mode":"pool"}`)
+	h.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
 	room = h.expect("waiting").str("roomId")
 	g.expect("rooms")
 	g.send(`{"type":"join","roomId":%q}`, room)
@@ -509,4 +520,185 @@ func TestPoolConcedeAndDisconnect(t *testing.T) {
 		t.Fatalf("ended %s", e)
 	}
 	_ = h
+}
+
+// Pool rules v2: table options and called pockets.
+
+func TestPoolOptionsDecoder(t *testing.T) {
+	ts := startServer(t, nil)
+	c := lobbyWith(t, ts.wsURL, "Alex", poolHeader)
+	for _, bad := range []string{
+		`{"type":"create","mode":"pool"}`,
+		`{"type":"create","mode":"pool","poolOptions":null}`,
+		`{"type":"create","mode":"pool","poolOptions":"8 grey"}`,
+		`{"type":"create","mode":"pool","poolOptions":[8,"grey"]}`,
+		`{"type":"create","mode":"pool","poolOptions":{}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey","pockets":6}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"colour":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":6,"cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":10,"cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":-8,"cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8.0,"cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8e0,"cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":"8","cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":null,"cloth":"grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"Grey"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"gray"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"red"}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":""}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":null}}`,
+		`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":2}}`,
+		`{"type":"create","poolOptions":{"feet":8,"cloth":"grey"}}`,
+		`{"type":"create","mode":"snooker","poolOptions":{"feet":8,"cloth":"grey"}}`,
+		`{"type":"join","roomId":"r1","poolOptions":{"feet":8,"cloth":"grey"}}`,
+		`{"type":"play","roomId":"r1","revision":0,"action":{"kind":"shot","angle":0,"power":1,"spinX":0,"spinY":0},"poolOptions":{"feet":8,"cloth":"grey"}}`,
+		`{"type":"play","roomId":"r1","revision":0,"action":{"kind":"shot","angle":0,"power":1,"spinX":0,"spinY":0,"poolOptions":{"feet":8,"cloth":"grey"}}}`,
+	} {
+		c.send("%s", bad)
+		c.expectError(codeBadMessage)
+		c.send(`{"type":"list"}`) // resets the consecutive-error limit
+		c.expect("rooms")
+	}
+	ts.waitStats(t, 1, 0)
+
+	// Options are checked before support, and support is still required.
+	v1 := lobbyWith(t, ts.wsURL, "Old", poolV1Header)
+	v1.send(`{"type":"create","mode":"pool","poolOptions":{"feet":8,"cloth":"grey"}}`)
+	v1.expectError(codeForbidden)
+	ts.waitStats(t, 2, 0)
+}
+
+// poolTable starts a pool match on the given table.
+func poolTable(t *testing.T, ts *testServer, feet int, cloth string) (h, g *tclient, room string, hs, gs msg) {
+	t.Helper()
+	opts := fmt.Sprintf(`{"feet":%d,"cloth":%q}`, feet, cloth)
+	h = lobbyWith(t, ts.wsURL, "Alex", poolHeader)
+	g = lobbyWith(t, ts.wsURL, "Jo", poolHeader)
+	// Extra whitespace and key order do not matter; the server sends its own copy.
+	h.send(`{"type":"create","mode":"pool","poolOptions":{ "cloth" : %q , "feet" : %d }}`, cloth, feet)
+	room = h.expect("waiting").str("roomId")
+	l := rooms(t, g.expect("rooms"))
+	if len(l) != 1 {
+		t.Fatalf("rooms %v", l)
+	}
+	b, _ := json.Marshal(l[0]["poolOptions"])
+	assertSameJSON(t, string(b), opts)
+	g.send(`{"type":"join","roomId":%q}`, room)
+	hs, gs = h.expect("start"), g.expect("start")
+	for _, s := range []msg{hs, gs} {
+		if s.rawField("poolOptions") != opts {
+			t.Fatalf("start %s, want poolOptions %s", s, opts)
+		}
+	}
+	if hs.rawField("rack") != gs.rawField("rack") {
+		t.Fatalf("racks differ")
+	}
+	return h, g, room, hs, gs
+}
+
+func TestPoolEveryTable(t *testing.T) {
+	limits := map[int][2]float64{ // |x|, |y| = L/2 - r, L/4 - r
+		7: {0.9620250, 0.4667250},
+		8: {1.0890250, 0.5302250},
+		9: {1.2414250, 0.6064250},
+	}
+	ts := startServer(t, nil)
+	for _, feet := range []int{7, 8, 9} {
+		for _, cloth := range []string{"green", "grey", "blue"} {
+			h, g, room, _, _ := poolTable(t, ts, feet, cloth)
+			lx, ly := limits[feet][0], limits[feet][1]
+			for _, bad := range [][2]float64{{lx + 1e-4, 0}, {-lx - 1e-4, 0}, {0, ly + 1e-4}, {0, -ly - 1e-4}} {
+				h.send(`{"type":"play","roomId":%q,"revision":0,"action":{"kind":"place","x":%v,"y":%v}}`, room, bad[0], bad[1])
+				h.expectError(codeBadMessage)
+			}
+			turn(t, h, g, h, room, 0, fmt.Sprintf(`{"kind":"place","x":%v,"y":%v}`, lx, -ly), 0)
+			turn(t, h, g, h, room, 1, fmt.Sprintf(`{"kind":"place","x":%v,"y":%v}`, -lx, ly), 1)
+			g.send(`{"type":"leave","roomId":%q}`, room)
+			h.expect("ended")
+			g.expect("ended")
+			h.ws.Close()
+			g.ws.Close()
+		}
+	}
+	ts.waitStats(t, 0, 0)
+}
+
+func TestPoolCalledPocket(t *testing.T) {
+	ts := startServer(t, nil)
+	h, g, room, _, _ := poolTable(t, ts, 9, "blue")
+
+	for _, bad := range []string{
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":null}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":6}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":-1}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":-0}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":1.0}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":0.5}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":1e0}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":"1"}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":true}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":[0]}`,
+		`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":10}`,
+		`{"kind":"place","x":0,"y":0,"pocket":0}`,
+	} {
+		h.send(`{"type":"play","roomId":%q,"revision":0,"action":%s}`, room, bad)
+		if e := h.expectError(codeBadMessage); e.rawField("revision") != "0" {
+			t.Fatalf("error %s", e)
+		}
+	}
+	g.expectSilence(20 * time.Millisecond)
+
+	// Pocket 0 survives, every pocket 0-5 is forwarded unchanged, and a shot
+	// without a call still works. turn checks validate and accepted.
+	turn(t, h, g, h, room, 0, `{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":0}`, 0)
+	for p := 1; p <= 5; p++ {
+		turn(t, h, g, h, room, int64(p), fmt.Sprintf(`{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0,"pocket":%d}`, p), 0)
+	}
+	turn(t, h, g, h, room, 6, `{"kind":"shot","angle":0.44,"power":0.5,"spinX":0,"spinY":0}`, 1)
+
+	// The host rejects a shot on the eight without a call; the guest calls
+	// next time and the host declares the winner (here the guest).
+	g.send(`{"type":"play","roomId":%q,"revision":7,"action":{"kind":"shot","angle":1,"power":0.4,"spinX":0,"spinY":0}}`, room)
+	id := h.expect("validate").str("actionId")
+	h.send(`{"type":"reject","roomId":%q,"revision":7,"actionId":%q,"reason":"pocket_required"}`, room, id)
+	for _, c := range []*tclient{h, g} {
+		if r := c.expect("rejected"); r.str("reason") != "pocket_required" || r.num("revision") != 7 {
+			t.Fatalf("rejected %s", r)
+		}
+	}
+	g.send(`{"type":"play","roomId":%q,"revision":7,"action":{"kind":"shot","angle":1,"power":0.4,"spinX":0,"spinY":0,"pocket":0}}`, room)
+	v := h.expect("validate")
+	if v.rawField("action") != `{"kind":"shot","angle":1,"power":0.4,"spinX":0,"spinY":0,"pocket":0}` {
+		t.Fatalf("validate %s", v)
+	}
+	id = v.str("actionId")
+	h.send(`{"type":"accept","roomId":%q,"revision":7,"actionId":%q}`, room, id)
+	for _, c := range []*tclient{h, g} {
+		if a := c.expect("accepted"); a.rawField("action") != v.rawField("action") {
+			t.Fatalf("accepted %s", a)
+		}
+	}
+	game := `{"frame":{"player":1},"pool":{"rulesVersion":2,"feet":9,"cloth":"blue","calledPocket":null,"onEight":[false,true]},"balls":[]}`
+	h.send(`{"type":"state","roomId":%q,"revision":8,"actionId":%q,"next":1,"winner":1,"game":%s}`, room, id, game)
+	if s := g.expect("state"); s.rawField("game") != game {
+		t.Fatalf("state %s", s)
+	}
+	g.send(`{"type":"ack","roomId":%q,"revision":8,"actionId":%q}`, room, id)
+	for _, c := range []*tclient{h, g} {
+		if e := c.expect("ended"); e.str("reason") != "finished" || e.rawField("winner") != "1" {
+			t.Fatalf("ended %s", e)
+		}
+	}
+}
+
+func TestSnookerRejectsPocket(t *testing.T) {
+	ts := startServer(t, nil)
+	h, g, room, _ := match(t, ts)
+	h.send(`{"type":"play","roomId":%q,"revision":0,"action":{"kind":"shot","angle":0,"power":0.5,"spinX":0,"spinY":0,"pocket":0}}`, room)
+	if e := h.expectError(codeBadMessage); e.rawField("revision") != "0" {
+		t.Fatalf("error %s", e)
+	}
+	turn(t, h, g, h, room, 0, `{"kind":"shot","angle":0,"power":0.5,"spinX":0,"spinY":0}`, 1)
 }

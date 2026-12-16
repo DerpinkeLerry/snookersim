@@ -35,7 +35,8 @@ const (
 // and well formed.
 type inbound struct {
 	Type     string
-	Mode     string // create: "snooker" or "pool"
+	Mode     string       // create: "snooker" or "pool"
+	Pool     *PoolOptions // create: validated table options, pool only
 	Version  int64
 	Name     string
 	RoomID   string
@@ -43,6 +44,7 @@ type inbound struct {
 	ActionID string
 	Action   json.RawMessage // canonical re-encoding of a validated action
 	Kind     string          // the validated action's kind
+	Pocket   bool            // the shot called a pocket (pool only)
 	Reason   string
 	Next     int
 	Winner   *int
@@ -62,7 +64,7 @@ type protoError struct {
 var messageFields = map[string]map[string]bool{
 	"hello":  {"version": true, "name": true},
 	"list":   {},
-	"create": {"mode": false},
+	"create": {"mode": false, "poolOptions": false},
 	"join":   {"roomId": true},
 	"leave":  {"roomId": true},
 	"play":   {"roomId": true, "revision": true, "action": true},
@@ -145,17 +147,31 @@ func parseMessage(data []byte) (inbound, *protoError) {
 				f.fail("Mode must be \"snooker\" or \"pool\".")
 			}
 		}
+		raw, has := obj["poolOptions"]
+		switch {
+		case f.err != "":
+		case in.Mode == modePool && !has:
+			f.fail("Field \"poolOptions\" is required for pool.")
+		case in.Mode != modePool && has:
+			f.fail("Field \"poolOptions\" is only allowed for pool.")
+		case has:
+			opts, msg := parsePoolOptions(raw)
+			if msg != "" {
+				f.fail(msg)
+			}
+			in.Pool = opts
+		}
 	case "join", "leave":
 		in.RoomID = f.id("roomId")
 	case "play":
 		in.RoomID = f.id("roomId")
 		in.Revision = f.revision("revision")
 		if f.err == "" {
-			action, kind, msg := parseAction(obj["action"])
+			action, kind, pocket, msg := parseAction(obj["action"])
 			if msg != "" {
 				f.fail(msg)
 			}
-			in.Action, in.Kind = action, kind
+			in.Action, in.Kind, in.Pocket = action, kind, pocket
 		}
 	case "accept", "ack":
 		in.RoomID = f.id("roomId")
@@ -204,6 +220,9 @@ type shotAction struct {
 	Power float64 `json:"power"`
 	SpinX float64 `json:"spinX"`
 	SpinY float64 `json:"spinY"`
+	// Pocket is the called pocket (0-5) of a pool shot. A pointer keeps
+	// pocket 0 on the wire.
+	Pocket *int `json:"pocket,omitempty"`
 }
 
 type placeAction struct {
@@ -244,35 +263,39 @@ var nominatable = map[string]bool{
 	"yellow": true, "green": true, "brown": true, "blue": true, "pink": true, "black": true,
 }
 
-// parseAction validates an action body and returns its canonical encoding
-// and its kind.
-func parseAction(raw json.RawMessage) (json.RawMessage, string, string) {
+// parseAction validates an action body and returns its canonical encoding,
+// its kind and whether a shot called a pocket. The hub decides whether the
+// room's mode allows the action and the pocket.
+func parseAction(raw json.RawMessage) (json.RawMessage, string, bool, string) {
 	if len(raw) == 0 || raw[0] != '{' {
-		return nil, "", "Field \"action\" must be an object."
+		return nil, "", false, "Field \"action\" must be an object."
 	}
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, "", "Field \"action\" must be an object."
+		return nil, "", false, "Field \"action\" must be an object."
 	}
 	f := fields{m: m, prefix: "action."}
 	kind := f.str("kind", 16)
 	if f.err != "" {
-		return nil, "", f.err
+		return nil, "", false, f.err
 	}
 	want, ok := actionFields[kind]
 	if !ok {
-		return nil, "", "Unknown action kind."
+		return nil, "", false, "Unknown action kind."
 	}
 	allowed := map[string]bool{"kind": true}
+	if kind == "shot" {
+		allowed["pocket"] = true // optional
+	}
 	for _, k := range want {
 		allowed[k] = true
 		if _, present := m[k]; !present {
-			return nil, "", "Field \"action." + k + "\" is required."
+			return nil, "", false, "Field \"action." + k + "\" is required."
 		}
 	}
 	for k := range m {
 		if !allowed[k] {
-			return nil, "", "Unexpected field \"action." + k + "\"."
+			return nil, "", false, "Unexpected field \"action." + k + "\"."
 		}
 	}
 
@@ -286,6 +309,16 @@ func parseAction(raw json.RawMessage) (json.RawMessage, string, string) {
 		}
 		if f.err == "" && a.SpinX*a.SpinX+a.SpinY*a.SpinY > 1.00001 {
 			f.fail("Spin magnitude must be at most 1.")
+		}
+		if raw, ok := m["pocket"]; ok && f.err == "" {
+			// Exactly one digit 0-5: no null, sign, fraction or exponent, so
+			// the canonical form is the original text.
+			if len(raw) != 1 || raw[0] < '0' || raw[0] > '5' {
+				f.fail("Field \"action.pocket\" must be an integer from 0 to 5.")
+			} else {
+				p := int(raw[0] - '0')
+				a.Pocket = &p
+			}
 		}
 		v = a
 	case "place":
@@ -308,13 +341,14 @@ func parseAction(raw json.RawMessage) (json.RawMessage, string, string) {
 		v = acceptRackAction{Kind: kind, Accepted: f.boolean("accepted")}
 	}
 	if f.err != "" {
-		return nil, "", f.err
+		return nil, "", false, f.err
 	}
 	out, err := json.Marshal(v)
 	if err != nil {
-		return nil, "", "Field \"action\" could not be encoded."
+		return nil, "", false, "Field \"action\" could not be encoded."
 	}
-	return out, kind, ""
+	_, pocket := m["pocket"]
+	return out, kind, pocket, ""
 }
 
 // fields reads typed values from a decoded object and keeps the first error.

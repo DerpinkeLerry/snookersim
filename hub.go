@@ -35,8 +35,9 @@ type pending struct {
 
 type room struct {
 	id       string
-	mode     string // modeSnooker or modePool, fixed at creation
-	rack     []int  // pool only: the shared opening rack
+	mode     string       // modeSnooker or modePool, fixed at creation
+	rack     []int        // pool only: the shared opening rack
+	pool     *PoolOptions // pool only: the room's own copy of the table options
 	seq      uint64
 	players  [2]*client
 	names    [2]string
@@ -235,11 +236,12 @@ func (h *hub) flushLobby() {
 }
 
 type roomEntry struct {
-	RoomID   string `json:"roomId"`
-	Host     string `json:"host"`
-	Players  int    `json:"players"`
-	Capacity int    `json:"capacity"`
-	Mode     string `json:"mode,omitempty"` // "pool"; snooker omits it
+	RoomID      string       `json:"roomId"`
+	Host        string       `json:"host"`
+	Players     int          `json:"players"`
+	Capacity    int          `json:"capacity"`
+	Mode        string       `json:"mode,omitempty"` // "pool"; snooker omits it
+	PoolOptions *PoolOptions `json:"poolOptions,omitempty"`
 }
 
 // roomsMessage lists the waiting tables, pool ones only if withPool.
@@ -255,7 +257,7 @@ func (h *hub) roomsMessage(withPool bool) []byte {
 	for _, r := range waiting {
 		e := roomEntry{RoomID: r.id, Host: r.names[0], Players: 1, Capacity: 2}
 		if r.mode == modePool {
-			e.Mode = modePool
+			e.Mode, e.PoolOptions = modePool, r.pool
 		}
 		list = append(list, e)
 	}
@@ -449,8 +451,9 @@ func (h *hub) onHello(c *client, in inbound) {
 		Type          string `json:"type"`
 		Version       int    `json:"version"`
 		PlayerID      string `json:"playerId"`
-		PoolSupported bool   `json:"poolSupported,omitempty"` // only for clients that asked
-	}{"welcome", protocolVersion, c.id, c.supportsPool})
+		PoolSupported bool   `json:"poolSupported,omitempty"`    // only for clients that asked
+		PoolRules     int    `json:"poolRulesVersion,omitempty"` // likewise
+	}{"welcome", protocolVersion, c.id, c.supportsPool, poolRules(c)})
 	h.needRooms[c] = true
 	h.log.Info("hello", "player", c.id)
 }
@@ -466,6 +469,10 @@ func (h *hub) onCreate(c *client, in inbound) {
 	}
 	h.seq++
 	r := &room{id: newID("r"), mode: in.Mode, seq: h.seq}
+	if in.Pool != nil {
+		opts := *in.Pool // the room keeps its own copy
+		r.pool = &opts
+	}
 	r.players[0], r.names[0] = c, c.name
 	h.rooms[r.id] = r
 	c.room, c.seat, c.errs = r, 0, 0
@@ -479,15 +486,16 @@ func (h *hub) onCreate(c *client, in inbound) {
 }
 
 type startMsg struct {
-	Type     string    `json:"type"`
-	RoomID   string    `json:"roomId"`
-	Mode     string    `json:"mode,omitempty"` // "pool"; snooker omits it
-	Seat     int       `json:"seat"`
-	Players  [2]string `json:"players"`
-	Starter  int       `json:"starter"`
-	Revision int64     `json:"revision"`
-	Rack     []int     `json:"rack,omitempty"` // pool only; []int, never []byte (base64)
-	LiveAim  bool      `json:"liveAim,omitempty"`
+	Type        string       `json:"type"`
+	RoomID      string       `json:"roomId"`
+	Mode        string       `json:"mode,omitempty"` // "pool"; snooker omits it
+	PoolOptions *PoolOptions `json:"poolOptions,omitempty"`
+	Seat        int          `json:"seat"`
+	Players     [2]string    `json:"players"`
+	Starter     int          `json:"starter"`
+	Revision    int64        `json:"revision"`
+	Rack        []int        `json:"rack,omitempty"` // pool only; []int, never []byte (base64)
+	LiveAim     bool         `json:"liveAim,omitempty"`
 }
 
 func (h *hub) onJoin(c *client, in inbound) {
@@ -541,7 +549,7 @@ func (h *hub) onJoin(c *client, in inbound) {
 	r.revision = 0
 	r.aim = liveaim.New(r.players[0].supportsAim, r.players[1].supportsAim)
 	for seat, p := range r.players {
-		h.send(p, startMsg{Type: "start", RoomID: r.id, Mode: mode, Seat: seat, Players: r.names,
+		h.send(p, startMsg{Type: "start", RoomID: r.id, Mode: mode, PoolOptions: r.pool, Seat: seat, Players: r.names,
 			Starter: r.starter, Revision: 0, Rack: r.rack, LiveAim: r.aim.Enabled()})
 	}
 	h.lobbyDirty = true
@@ -606,7 +614,9 @@ func (h *hub) onPlay(c *client, in inbound) {
 		h.fail(c, r, codeStaleRevision, "Revision does not match the table.", r.id)
 	case r.mode == modePool && !poolActions[in.Kind]:
 		h.fail(c, r, codeBadMessage, "8-ball pool uses only shot and place actions.", r.id)
-	case r.mode == modePool && in.Kind == "place" && !placeInBounds(in.Action):
+	case r.mode != modePool && in.Pocket:
+		h.fail(c, r, codeBadMessage, "Unexpected field \"action.pocket\".", r.id)
+	case r.mode == modePool && in.Kind == "place" && !placeInBounds(r.pool.Feet, in.Action):
 		h.fail(c, r, codeBadMessage, "Cue ball placement is off the table.", r.id)
 	default:
 		p := &pending{id: newID("a"), actor: c.seat, action: in.Action, phase: phaseValidating}
